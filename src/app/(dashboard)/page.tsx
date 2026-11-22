@@ -32,6 +32,7 @@ interface Stats {
   hasSellerCountryFilter?: boolean;
   boostCallsPerDay?: number;
   catchUpCallsPerDay?: number;
+  blOutage?: { since: string; nextTryAt: string; failures: number; lastError: string } | null;
   hbtoolBudget?: {
     effectiveGrant: number; expired: boolean; reason: string | null;
     accountLimit: number | null; hbtoolUsed24h: number | null; totalUsed24h: number | null;
@@ -80,6 +81,21 @@ export default function DashboardPage() {
           </p>
         </div>
       </div>
+
+      {stats.blOutage && (
+        <div className="flex items-start gap-3 rounded-xl border border-orange-200 bg-orange-50 p-4 text-sm text-orange-900">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0 text-orange-600" />
+          <div>
+            <div className="font-medium">
+              BrickLink ist nicht erreichbar — seit {new Date(stats.blOutage.since).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" })}
+            </div>
+            <div className="mt-0.5 text-xs text-orange-800">
+              Der Crawler pausiert und versucht es mit wachsenden Abständen erneut (nächster Versuch {new Date(stats.blOutage.nextTryAt).toLocaleTimeString("de-DE", { timeStyle: "short" })}, {stats.blOutage.failures} Fehlversuche).
+              Preise kommen solange aus den vorhandenen Daten, nichts wird als aktuell markiert. Danach wird automatisch nachgeholt.
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Crawler Stats */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

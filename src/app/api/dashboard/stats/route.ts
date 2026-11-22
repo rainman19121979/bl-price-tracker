@@ -1,5 +1,6 @@
 import { countOverdueCalls } from "@/lib/crawl-backlog";
 import { getEffectiveBudget } from "@/lib/hbtool-budget";
+import { getBlOutage } from "@/lib/bl-status";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -193,6 +194,7 @@ export async function GET() {
     boostCallsPerDay,
     catchUpCallsPerDay,
     hbtoolBudget,
+    blOutage: await getBlOutage(),
     overdueCalls,
     etaDays,
     callsPerDay24h,

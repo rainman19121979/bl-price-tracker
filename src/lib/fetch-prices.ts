@@ -1,7 +1,8 @@
 import { prisma } from './db'
 import { decrypt } from './encryption'
-import { BrickLinkClient } from './bricklink-api'
+import { BrickLinkClient, BrickLinkApiError } from './bricklink-api'
 import { logApiCall } from './api-usage'
+import { blInBackoff, isBlUnavailable, markBlDown, markBlUp } from './bl-status'
 
 /**
  * Fetch sold + stock price data from BrickLink for a specific part/condition.
@@ -36,6 +37,15 @@ export async function fetchPriceData(
   const apiKey = await prisma.userApiKey.findUnique({ where: { id: apiKeyId } })
   if (!apiKey) throw new Error('API-Key nicht gefunden')
 
+  // BL gerade als ausgefallen bekannt -> nicht fragen, Aufrufer nimmt alte Daten
+  const outage = await blInBackoff()
+  if (outage) {
+    throw new BrickLinkApiError(
+      `BrickLink nicht erreichbar seit ${outage.since} (naechster Versuch ${outage.nextTryAt})`,
+      0, undefined, undefined, true,
+    )
+  }
+
   const consumerSecret = decrypt(apiKey.consumerSecretEnc)
   const tokenSecret = decrypt(apiKey.tokenSecretEnc)
   const client = new BrickLinkClient(
@@ -53,6 +63,7 @@ export async function fetchPriceData(
   let salesCount = 0
   let stockCount = 0
   let apiCalls = 0
+  let lastError: unknown = null
 
   for (const completeness of completenessList) {
     // 1) Sold
@@ -75,7 +86,10 @@ export async function fetchPriceData(
         }
         salesCount += soldData.price_detail.length
       }
-    } catch {
+    } catch (err) {
+      // Ausfall: sofort abbrechen, NICHTS als frisch markieren
+      if (isBlUnavailable(err)) { await markBlDown(err); if (apiCalls) await logApiCall(apiKey.id, apiCalls); throw err }
+      lastError = err
       // Wenn BL für diese Completeness keine Daten hat oder Fehler wirft,
       // die anderen Werte trotzdem versuchen.
     }
@@ -89,15 +103,9 @@ export async function fetchPriceData(
         ? opts.stockCountryCodes
         : [null]
 
-    // Alte Snapshots dieses Tages einmal wegwerfen (unabhaengig vom Country)
-    await prisma.$executeRaw`
-      DELETE FROM price_stock
-      WHERE part_id = ${part.id}
-        AND new_or_used = ${newOrUsed}
-        AND fetched_at = ${today}
-        AND completeness IS NOT DISTINCT FROM ${completeness ?? null}
-    `
-
+    // Erst alle Laender holen, dann den Tages-Snapshot ersetzen -- faellt BL
+    // mittendrin aus, bleibt der bisherige Snapshot stehen.
+    const fetched: Array<{ country: string | null; details: Array<{ unit_price: string; quantity: number }> }> = []
     for (const country of stockCountries) {
       try {
         const stockResp = await client.getPriceGuide(
@@ -105,25 +113,43 @@ export async function fetchPriceData(
           country ?? undefined, completeness
         )
         apiCalls++
-        const stockData = stockResp.data
-        if (stockData.price_detail?.length > 0) {
-          const storeCountry = country ?? 'XX'
-          for (const offer of stockData.price_detail) {
-            await prisma.$executeRaw`
-              INSERT INTO price_stock (part_id, unit_price, quantity, seller_country,
-                new_or_used, completeness, fetched_at, created_at)
-              VALUES (${part.id}, ${parseFloat(offer.unit_price)}::decimal(10,4), ${offer.quantity},
-                ${storeCountry}, ${newOrUsed}, ${completeness ?? null}, ${today}, NOW())
-              ON CONFLICT DO NOTHING
-            `
-          }
-          stockCount += stockData.price_detail.length
+        fetched.push({ country, details: stockResp.data.price_detail ?? [] })
+      } catch (err) {
+        if (isBlUnavailable(err)) { await markBlDown(err); if (apiCalls) await logApiCall(apiKey.id, apiCalls); throw err }
+        lastError = err
+        // sonst fuer andere countries weiterversuchen
+      }
+    }
+
+    if (fetched.length > 0) {
+      await prisma.$executeRaw`
+        DELETE FROM price_stock
+        WHERE part_id = ${part.id}
+          AND new_or_used = ${newOrUsed}
+          AND fetched_at = ${today}
+          AND completeness IS NOT DISTINCT FROM ${completeness ?? null}
+      `
+      for (const { country, details } of fetched) {
+        const storeCountry = country ?? 'XX'
+        for (const offer of details) {
+          await prisma.$executeRaw`
+            INSERT INTO price_stock (part_id, unit_price, quantity, seller_country,
+              new_or_used, completeness, fetched_at, created_at)
+            VALUES (${part.id}, ${parseFloat(offer.unit_price)}::decimal(10,4), ${offer.quantity},
+              ${storeCountry}, ${newOrUsed}, ${completeness ?? null}, ${today}, NOW())
+            ON CONFLICT DO NOTHING
+          `
         }
-      } catch {
-        // dito -- fuer andere countries weiterversuchen
+        stockCount += details.length
       }
     }
   }
+
+  // Kein einziger Abruf geklappt (z.B. BL kennt das Teil nicht) -> Fehler
+  // weitergeben statt das Teil als frisch zu markieren.
+  if (apiCalls === 0 && lastError) throw lastError
+
+  await markBlUp()
 
   // Timestamps auf part einmalig pro Aufruf setzen (nicht per completeness)
   await prisma.part.update({

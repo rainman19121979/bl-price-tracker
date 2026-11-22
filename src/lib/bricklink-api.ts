@@ -106,18 +106,22 @@ export class BrickLinkApiError extends Error {
   public readonly statusCode: number
   public readonly apiCode: number | undefined
   public readonly apiMessage: string | undefined
+  /** BrickLink selbst nicht erreichbar (Ausfall, Wartungsseite, Timeout) -- kein Fehler der Anfrage */
+  public readonly unavailable: boolean
 
   constructor(
     message: string,
     statusCode: number,
     apiCode?: number,
-    apiMessage?: string
+    apiMessage?: string,
+    unavailable = false,
   ) {
     super(message)
     this.name = 'BrickLinkApiError'
     this.statusCode = statusCode
     this.apiCode = apiCode
     this.apiMessage = apiMessage
+    this.unavailable = unavailable
   }
 }
 
@@ -127,6 +131,7 @@ export class BrickLinkApiError extends Error {
 
 const BASE_URL = 'https://api.bricklink.com/api/store/v1'
 const DEFAULT_DELAY_MS = 2000
+const REQUEST_TIMEOUT_MS = 30_000
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -231,20 +236,49 @@ export class BrickLinkClient {
 
     const authorization = this.buildAuthHeader('GET', url)
 
-    return fetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: authorization,
-        Accept: 'application/json',
-      },
-    })
+    // Zeitlimit: haengt BL, darf weder Crawler noch Externe API mithaengen
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS)
+    try {
+      return await fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: authorization,
+          Accept: 'application/json',
+        },
+        signal: ctrl.signal,
+      })
+    } catch (err) {
+      const msg = err instanceof Error && err.name === 'AbortError'
+        ? `BrickLink antwortet nicht (Timeout ${REQUEST_TIMEOUT_MS / 1000}s)`
+        : `BrickLink nicht erreichbar: ${err instanceof Error ? err.message : String(err)}`
+      throw new BrickLinkApiError(msg, 0, undefined, undefined, true)
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   /**
    * Parse and validate BrickLink API response.
    */
   private async parseResponse<T>(response: Response): Promise<{ meta: { description: string; message: string; code: number }; data: T }> {
-    const body = await response.json()
+    // Bei einem Ausfall liefert BL eine HTML-Wartungsseite statt JSON
+    const text = await response.text()
+    let body: { meta?: { code?: number; message?: string; description?: string }; data?: unknown }
+    try {
+      body = JSON.parse(text)
+    } catch {
+      throw new BrickLinkApiError(
+        `BrickLink nicht erreichbar (HTTP ${response.status}, keine API-Antwort)`,
+        response.status, undefined, undefined, true,
+      )
+    }
+    if (response.status >= 500) {
+      throw new BrickLinkApiError(
+        `BrickLink nicht erreichbar (HTTP ${response.status})`,
+        response.status, body.meta?.code, body.meta?.message, true,
+      )
+    }
 
     if (!response.ok || (body.meta?.code && body.meta.code >= 400)) {
       throw new BrickLinkApiError(
@@ -255,7 +289,7 @@ export class BrickLinkClient {
       )
     }
 
-    return body
+    return body as { meta: { description: string; message: string; code: number }; data: T }
   }
 
   /**

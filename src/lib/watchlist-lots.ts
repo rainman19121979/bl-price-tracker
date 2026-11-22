@@ -2,6 +2,7 @@ import { prisma } from './db'
 import { fetchPriceData } from './fetch-prices'
 import { getCountryFilters } from './user-settings'
 import { logApiCall, getUsage, getExternalCallCount } from './api-usage'
+import { isBlUnavailable } from './bl-status'
 import { recomputeLotPricing } from './lot-pricing'
 
 export interface LotUpsertInput {
@@ -145,6 +146,10 @@ export async function upsertLot(
           await logApiCall(apiKey.id)
           freshlyCrawled = true
         } catch (err) {
+          // BL-Ausfall: Lot trotzdem speichern, der Crawler holt die Preise spaeter
+          if (isBlUnavailable(err)) {
+            // weiter zum Upsert, freshlyCrawled bleibt false
+          } else {
           // On BL 404 for a fresh part, delete it and error out
           if (partWasCreated) {
             await prisma.part.delete({ where: { id: part.id } }).catch(() => {})
@@ -153,6 +158,7 @@ export async function upsertLot(
             blInventoryId: lot.blInventoryId,
             partNo: lot.partNo,
             error: err instanceof Error ? err.message : 'BL fetch failed',
+          }
           }
         }
       }

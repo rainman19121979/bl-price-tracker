@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { fetchPriceData } from "@/lib/fetch-prices";
+import { isBlUnavailable } from "@/lib/bl-status";
 import { evaluateFormula, findMatchingRule, type PricingRule, type PricingVars } from "@/lib/pricing-engine";
 import { getCountryFilters } from "@/lib/user-settings";
 import { getUsage, getExternalCallCount } from "@/lib/api-usage";
@@ -62,6 +63,9 @@ export interface PriceResponse {
   lastSoldFetch: Date | null;
   lastStockFetch: Date | null;
   freshlyCrawled: boolean;
+  // Gesetzt, wenn die Daten veraltet sind, weil BL gerade nicht abrufbar war
+  // (Ausfall oder Kontingent erschoepft). Preis ist dann aus den alten Daten.
+  staleReason: string | null;
   // Lot-spezifisch -- nur befuellt wenn Request blInventoryId enthielt und ein
   // passender user_watchlists-Eintrag gefunden wurde. Sonst alle null.
   blInventoryId: number | null;
@@ -94,6 +98,7 @@ export async function computeExternalPrice(
   });
   const wasCreated = !part;
   let freshlyCrawled = false;
+  let staleReason: string | null = null;
 
   if (!part) {
     part = await prisma.part.create({ data: { partNo, colorId, itemType } });
@@ -121,10 +126,13 @@ export async function computeExternalPrice(
     const used = await getUsage(apiKey.id);
     const externalCalls = await getExternalCallCount(userId);
     const remaining = apiKey.dailyLimit - used - externalCalls;
+    const hasOldData = !wasCreated && !!(soldTs || stockTs);
     if (remaining < 2) {
-      return { partNo, colorId, itemType, condition: newOrUsed, error: "API daily limit exhausted", status: 429 };
-    }
-    try {
+      if (!hasOldData) {
+        return { partNo, colorId, itemType, condition: newOrUsed, error: "API daily limit exhausted", status: 429 };
+      }
+      staleReason = "BrickLink-Kontingent erschoepft, Preis aus vorhandenen Daten";
+    } else try {
       // Stock-country-Filter aus User-Settings ziehen -- damit BL Server-seitig
       // auf DE-Stores filtert (Stock hat keinen per-Entry country).
       const { sellerCountries: scForFetch } = await getCountryFilters(userId);
@@ -137,15 +145,24 @@ export async function computeExternalPrice(
       });
       if (!part) throw new Error("Part disappeared after fetch");
     } catch (err) {
-      if (wasCreated && part) {
-        await prisma.part.delete({ where: { id: part.id } }).catch(() => {});
+      // BL-Ausfall bei bekanntem Teil: mit den alten Daten antworten statt Fehler
+      if (isBlUnavailable(err) && hasOldData) {
+        staleReason = "BrickLink nicht erreichbar, Preis aus vorhandenen Daten";
+      } else {
+        if (wasCreated && part) {
+          await prisma.part.delete({ where: { id: part.id } }).catch(() => {});
+        }
+        return {
+          partNo, colorId, itemType, condition: newOrUsed,
+          error: err instanceof Error ? err.message : "BL fetch failed",
+          status: isBlUnavailable(err) ? 503 : 502,
+        };
       }
-      return {
-        partNo, colorId, itemType, condition: newOrUsed,
-        error: err instanceof Error ? err.message : "BL fetch failed",
-        status: 502,
-      };
     }
+  }
+
+  if (!part) {
+    return { partNo, colorId, itemType, condition: newOrUsed, error: "Part not found", status: 500 };
   }
 
   const { shippingCountries, sellerCountries } = await getCountryFilters(userId);
@@ -281,6 +298,7 @@ export async function computeExternalPrice(
     lastSoldFetch: newOrUsed === "N" ? part.lastSoldCrawlN : part.lastSoldCrawlU,
     lastStockFetch: newOrUsed === "N" ? part.lastStockCrawlN : part.lastStockCrawlU,
     freshlyCrawled,
+    staleReason,
     ...lotFields,
   };
 }

@@ -6,6 +6,7 @@ import { redis } from '@/lib/redis'
 import { recomputeAllLotsForPart } from '@/lib/lot-pricing'
 import { getCountryFilters } from '@/lib/user-settings'
 import { countOverdueCalls } from '@/lib/crawl-backlog'
+import { blInBackoff, isBlUnavailable, markBlDown, markBlUp } from '@/lib/bl-status'
 
 const MIN_DELAY_MS = 2000
 
@@ -454,7 +455,17 @@ async function processStock(job: NextJob, client: BrickLinkClient): Promise<numb
   let totalOffers = 0
 
   for (const completeness of completenessList) {
-    // Alten Snapshot dieses Tages einmal wegwerfen (unabhaengig vom Country)
+    // Erst alle Laender holen, dann den Tages-Snapshot ersetzen -- faellt BL
+    // mittendrin aus, wirft getPriceGuide und der bisherige Snapshot bleibt.
+    const fetched: Array<{ country: string | null; details: Array<{ unit_price: string; quantity: number }> }> = []
+    for (const country of stockCountries) {
+      const response = await client.getPriceGuide(
+        job.partNo, job.itemType, job.colorId, job.newOrUsed, 'stock',
+        country ?? undefined, completeness
+      )
+      fetched.push({ country, details: response.data.price_detail ?? [] })
+    }
+
     await prisma.$executeRaw`
       DELETE FROM price_stock
       WHERE part_id = ${job.partId}
@@ -463,17 +474,11 @@ async function processStock(job: NextJob, client: BrickLinkClient): Promise<numb
         AND completeness IS NOT DISTINCT FROM ${completeness ?? null}
     `
 
-    for (const country of stockCountries) {
-      const response = await client.getPriceGuide(
-        job.partNo, job.itemType, job.colorId, job.newOrUsed, 'stock',
-        country ?? undefined, completeness
-      )
-      const data = response.data
-      if (!data.price_detail || data.price_detail.length === 0) continue
-
+    for (const { country, details } of fetched) {
+      if (details.length === 0) continue
       const storeCountry = country ?? 'XX'
-      for (let i = 0; i < data.price_detail.length; i += CHUNK) {
-        await Promise.all(data.price_detail.slice(i, i + CHUNK).map(offer =>
+      for (let i = 0; i < details.length; i += CHUNK) {
+        await Promise.all(details.slice(i, i + CHUNK).map(offer =>
           prisma.$executeRaw`
             INSERT INTO price_stock (part_id, unit_price, quantity, seller_country, new_or_used, completeness, fetched_at, created_at)
             VALUES (${job.partId}, ${parseFloat(offer.unit_price)}::decimal(10,4), ${offer.quantity},
@@ -482,7 +487,7 @@ async function processStock(job: NextJob, client: BrickLinkClient): Promise<numb
           `
         ))
       }
-      totalOffers += data.price_detail.length
+      totalOffers += details.length
     }
   }
 
@@ -514,6 +519,15 @@ async function crawlerLoop(): Promise<void> {
   while (true) {
     try {
       const loopStart = Date.now()
+
+      // BL als ausgefallen bekannt (auch durch Externe API erkannt) -> Pause abwarten
+      const outage = await blInBackoff()
+      if (outage) {
+        const wait = Math.max(1000, Date.parse(outage.nextTryAt) - Date.now())
+        await new Promise((resolve) => setTimeout(resolve, wait))
+        continue
+      }
+
       const delayMs = await calculateDelay()
       if (delayMs <= 0) {
         // Kein Budget oder keine aktiven User
@@ -539,6 +553,12 @@ async function crawlerLoop(): Promise<void> {
         actualCalls = job.itemType === 'SET' ? 3 : 1
       } else {
         actualCalls = await processStock(job, client)
+      }
+
+      const ended = await markBlUp()
+      if (ended) {
+        const mins = Math.round((Date.now() - Date.parse(ended.since)) / 60000)
+        console.log(`[Crawler] BrickLink wieder erreichbar nach ${mins} Min (${ended.failures} Fehlversuche)`)
       }
 
       // Remember last type for alternation
@@ -573,6 +593,12 @@ async function crawlerLoop(): Promise<void> {
       }
 
     } catch (error) {
+      if (isBlUnavailable(error)) {
+        const o = await markBlDown(error)
+        const waitS = Math.round((Date.parse(o.nextTryAt) - Date.now()) / 1000)
+        console.error(`[Crawler] BrickLink nicht erreichbar seit ${o.since} (${o.failures}. Fehlversuch): ${o.lastError} — naechster Versuch in ${waitS}s`)
+        continue  // Wartezeit uebernimmt blInBackoff() am Schleifenanfang
+      }
       if (error instanceof BrickLinkApiError) {
         console.error(`[Crawler] BL API: ${error.message}`)
       } else {

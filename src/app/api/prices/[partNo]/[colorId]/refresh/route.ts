@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { validatePartParams } from "@/lib/validate-params";
 import { getUsage, getExternalCallCount } from "@/lib/api-usage";
+import { isBlUnavailable } from "@/lib/bl-status";
 import { fetchPriceData } from "@/lib/fetch-prices";
 import { getCountryFilters } from "@/lib/user-settings";
 import { findPart } from "@/lib/find-part";
@@ -71,6 +72,9 @@ export async function POST(
       stockOffers: result.stockCount,
     });
   } catch (error) {
+    if (isBlUnavailable(error)) {
+      return NextResponse.json({ error: "BrickLink ist gerade nicht erreichbar. Die vorhandenen Preisdaten bleiben, bitte später erneut versuchen." }, { status: 503 });
+    }
     console.error("[refresh] Error:", error);
     return NextResponse.json({ error: "Ein Fehler ist aufgetreten" }, { status: 500 });
   }

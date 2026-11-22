@@ -108,9 +108,12 @@ curl -H "Authorization: Bearer $TOKEN" \
   "lastSoldFetch": "2026-07-20T11:14:36.158Z",
   "lastStockFetch": "2026-07-22T03:50:34.793Z",
   "freshlyCrawled": false,
+  "staleReason": null,
   "apiUsage": {"used": 772, "external": 0, "limit": 4000, "remaining": 3228}
 }
 ```
+
+`staleReason` ist gesetzt (sonst `null`), wenn die Daten älter als `freshDays` sind und BrickLink gerade nicht abgefragt werden konnte, weil BrickLink ausgefallen oder das Kontingent erschöpft ist. Der Preis kommt dann aus den vorhandenen Daten. Clients können ihn normal übernehmen.
 
 **Fehler:**
 
@@ -118,9 +121,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 |---|---|
 | 400 | Fehlende / ungültige Parameter |
 | 401 | Token fehlt / ungültig |
-| 429 | BL Tageslimit erreicht |
+| 429 | BL Tageslimit erreicht **und** keine alten Daten zum Teil vorhanden |
 | 502 | BL fetch fehlgeschlagen (Part existiert nicht auf BL) |
-| 503 | Kein gültiger BL API-Key hinterlegt |
+| 503 | Kein gültiger BL API-Key hinterlegt, oder BrickLink nicht erreichbar **und** keine alten Daten zum Teil vorhanden |
 
 ---
 
