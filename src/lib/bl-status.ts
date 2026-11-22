@@ -5,13 +5,13 @@ import { BrickLinkApiError } from './bricklink-api'
 // BrickLink-Ausfall erkennen und abfangen.
 // Gemeinsamer Zustand in Redis fuer Crawler, Externe API, Refresh-Knopf und
 // Dashboard. Bei einem Ausfall (Wartungsseite, 5xx, Timeout) wird mit
-// wachsenden Pausen erneut versucht: 30 s, 1, 2, 4, 8, max. 15 Min. Waehrend
+// wachsenden Pausen erneut versucht: 30 s, 1, 2, 4, 8 Min ... (verdoppelt), max. 6 h. Waehrend
 // der Pause fragt niemand BL -- die Externe API antwortet mit alten Daten.
 // ---------------------------------------------------------------------------
 
 const KEY = 'bl:status'
 const BASE_BACKOFF_MS = 30_000
-const MAX_BACKOFF_MS = 15 * 60_000
+const MAX_BACKOFF_MS = 6 * 60 * 60_000  // 6 h -- ein Ausfall ist kein Weltuntergang
 
 export interface BlOutage {
   since: string        // erster Fehlschlag
