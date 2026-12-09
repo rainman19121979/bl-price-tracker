@@ -335,6 +335,8 @@ export const PRICING_VARIABLES = [
   'sold6mMin', 'sold6mMax',
   'sold30dCount', 'sold90dCount', 'sold6mCount',
   'sold30dQty', 'sold90dQty', 'sold6mQty',
+  // Sold - weltweit (ohne Laenderfilter, nur Cache/Watchlist; Live-Rechnung = 0)
+  'soldIntl6mMedian', 'soldIntl6mAvg', 'soldIntl6mCount',
   // Stock
   'stockMedian', 'stockAvg', 'stockMin', 'stockMax', 'stockCount', 'stockQty',
   // Own
@@ -363,6 +365,9 @@ export const PRICING_VAR_DOCS: Record<string, string> = {
   sold30dQty: 'Summe verkaufter Stückzahl letzte 30 Tage',
   sold90dQty: 'Summe verkaufter Stückzahl letzte 90 Tage',
   sold6mQty: 'Summe verkaufter Stückzahl letzte 6 Monate',
+  soldIntl6mMedian: 'Median der Verkaufspreise 6 Monate WELTWEIT (ohne Länderfilter). Nur im Lot-Cache, in Vorschau/Export/Live-Abfrage 0',
+  soldIntl6mAvg: 'Durchschnitt der Verkaufspreise 6 Monate WELTWEIT (wie „Avg Price“ auf BrickLink). Nur im Lot-Cache, sonst 0',
+  soldIntl6mCount: 'Anzahl Verkäufe 6 Monate WELTWEIT. Nur im Lot-Cache, sonst 0',
   stockMedian: 'Median der aktuellen Angebotspreise (Marktpreis)',
   stockAvg: 'Ungewichteter Durchschnitt aktueller Angebote',
   stockMin: 'Günstigstes aktuelles Angebot',

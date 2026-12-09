@@ -16,14 +16,19 @@ interface SoldStats {
   previous_median: number | null
 }
 
+interface IntlSoldStats {
+  intl6m_median: number | null; intl6m_avg: number | null; intl6m_count: number
+}
+
 interface StockStats {
   stock_median: number | null; stock_avg: number | null
   stock_min: number | null; stock_max: number | null
   stock_count: number; stock_qty: number
 }
 
-function makeVars(s: SoldStats | undefined, st: StockStats | undefined, w: { my_price: number; my_quantity: number; my_cost: number }): PricingVars {
+function makeVars(s: SoldStats | undefined, st: StockStats | undefined, w: { my_price: number; my_quantity: number; my_cost: number }, i?: IntlSoldStats): PricingVars {
   return {
+    soldIntl6mMedian: i?.intl6m_median ?? 0, soldIntl6mAvg: i?.intl6m_avg ?? 0, soldIntl6mCount: i?.intl6m_count ?? 0,
     sold7dMedian: s?.sold7d_median ?? 0, sold30dMedian: s?.sold30d_median ?? 0,
     sold60dMedian: s?.sold60d_median ?? 0, sold90dMedian: s?.sold90d_median ?? 0,
     sold6mMedian: s?.sold6m_median ?? 0,
@@ -116,6 +121,29 @@ async function fetchSoldStatsForParts(
   return map
 }
 
+/**
+ * Verkaeufe der letzten 6 Monate WELTWEIT (ohne Verkaeufer-/Kaeuferland-Filter).
+ * Fuer Formeln, die bei duennen deutschen Daten auf den internationalen Markt
+ * ausweichen (soldIntl6m*). Gleiche Schluessel wie fetchSoldStatsForParts.
+ */
+async function fetchIntlSoldStatsForParts(partIds: number[]): Promise<Map<string, IntlSoldStats>> {
+  if (partIds.length === 0) return new Map()
+  const sixMonthsAgo = new Date(); sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6)
+  const rows = await prisma.$queryRawUnsafe<Array<{ part_id: number; new_or_used: string; completeness: string | null } & IntlSoldStats>>(
+    `SELECT part_id, new_or_used, completeness,
+      PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY unit_price)::float AS intl6m_median,
+      AVG(unit_price)::float AS intl6m_avg,
+      COUNT(*)::int AS intl6m_count
+    FROM price_sales
+    WHERE part_id = ANY($1) AND date_ordered >= $2
+    GROUP BY part_id, new_or_used, completeness`,
+    partIds, sixMonthsAgo,
+  )
+  const map = new Map<string, IntlSoldStats>()
+  for (const r of rows) map.set(`${r.part_id}:${r.new_or_used}:${r.completeness ?? ""}`, r)
+  return map
+}
+
 async function fetchStockStatsForParts(
   partIds: number[],
   sellerCountries: string[] | null,
@@ -170,6 +198,7 @@ function computeOne(
   sold: SoldStats | undefined,
   stock: StockStats | undefined,
   rules: PricingRule[],
+  intl?: IntlSoldStats,
 ): { suggestedPrice: number | null; ruleName: string | null; trend: string; marketStockMedian: number | null; marketSoldMedian: number | null } {
   let suggestedPrice: number | null = null
   let ruleName: string | null = null
@@ -181,7 +210,7 @@ function computeOne(
       completeness: w.completeness,
     })
     if (rule) {
-      const vars = makeVars(sold, stock, { my_price: w.myPrice, my_quantity: w.myQuantity, my_cost: w.myCost })
+      const vars = makeVars(sold, stock, { my_price: w.myPrice, my_quantity: w.myQuantity, my_cost: w.myCost }, intl)
       const p = evaluateFormula(rule.formula, vars)
       if (p !== null) suggestedPrice = Math.round(p * 1000) / 1000
       ruleName = rule.name
@@ -208,9 +237,10 @@ export async function recomputeLotPricing(watchlistId: number): Promise<void> {
   const { rules, shippingCountries, sellerCountries } = await loadUserContext(w.userId)
   const partIds = [w.partId]
 
-  const [soldStats, stockStats] = await Promise.all([
+  const [soldStats, stockStats, intlStats] = await Promise.all([
     fetchSoldStatsForParts(partIds, shippingCountries, sellerCountries),
     fetchStockStatsForParts(partIds, sellerCountries),
+    fetchIntlSoldStatsForParts(partIds),
   ])
 
   const row: WatchlistRow = {
@@ -223,7 +253,7 @@ export async function recomputeLotPricing(watchlistId: number): Promise<void> {
   }
   const soldRow = getStatsForLot(soldStats, w.partId, w.newOrUsed, w.completeness)
   const stockRow = getStatsForLot(stockStats, w.partId, w.newOrUsed, w.completeness)
-  const r = computeOne(row, soldRow, stockRow, rules)
+  const r = computeOne(row, soldRow, stockRow, rules, getStatsForLot(intlStats, w.partId, w.newOrUsed, w.completeness))
 
   await prisma.userWatchlist.update({
     where: { id: watchlistId },
@@ -279,9 +309,10 @@ export async function recomputeAllLotsForPart(partId: number, newOrUsed: 'N' | '
 
   for (const [userId, userLots] of Array.from(byUser.entries())) {
     const { rules, shippingCountries, sellerCountries } = await loadUserContext(userId)
-    const [soldStats, stockStats] = await Promise.all([
+    const [soldStats, stockStats, intlStats] = await Promise.all([
       fetchSoldStatsForParts([partId], shippingCountries, sellerCountries),
       fetchStockStatsForParts([partId], sellerCountries),
+      fetchIntlSoldStatsForParts([partId]),
     ])
     for (const w of userLots) {
       const row: WatchlistRow = {
@@ -294,7 +325,7 @@ export async function recomputeAllLotsForPart(partId: number, newOrUsed: 'N' | '
       }
       const soldRow = getStatsForLot(soldStats, w.partId, w.newOrUsed, w.completeness)
       const stockRow = getStatsForLot(stockStats, w.partId, w.newOrUsed, w.completeness)
-      const r = computeOne(row, soldRow, stockRow, rules)
+      const r = computeOne(row, soldRow, stockRow, rules, getStatsForLot(intlStats, w.partId, w.newOrUsed, w.completeness))
       await prisma.userWatchlist.update({
         where: { id: w.id },
         data: {
@@ -321,9 +352,10 @@ export async function recomputeAllLotsForUser(userId: number): Promise<{ updated
   const { rules, shippingCountries, sellerCountries } = await loadUserContext(userId)
   const partIds = Array.from(new Set(lots.map(l => l.partId)))
 
-  const [soldStats, stockStats] = await Promise.all([
+  const [soldStats, stockStats, intlStats] = await Promise.all([
     fetchSoldStatsForParts(partIds, shippingCountries, sellerCountries),
     fetchStockStatsForParts(partIds, sellerCountries),
+    fetchIntlSoldStatsForParts(partIds),
   ])
 
   // Build per-lot results, then batch-update via UNNEST
@@ -340,7 +372,7 @@ export async function recomputeAllLotsForUser(userId: number): Promise<{ updated
     }
     const soldRow = getStatsForLot(soldStats, w.partId, w.newOrUsed, w.completeness)
     const stockRow = getStatsForLot(stockStats, w.partId, w.newOrUsed, w.completeness)
-    const r = computeOne(row, soldRow, stockRow, rules)
+    const r = computeOne(row, soldRow, stockRow, rules, getStatsForLot(intlStats, w.partId, w.newOrUsed, w.completeness))
     results.push({ id: w.id, ...r })
   }
 
