@@ -240,7 +240,7 @@ export default function DashboardPage() {
           />
         </div>
         <p className="mt-2 text-xs text-gray-400">
-          {fmt(stats.partsWithPrice)} von {fmt(stats.watchlistCount)} Teilen haben Preisdaten
+          {fmt(stats.partsWithPrice)} von {fmt(stats.watchlistCount)} Lots mit aktuellen Daten (Verkäufe und Angebote jünger als {stats.freshDays} Tage)
         </p>
       </div>
       </div>

@@ -28,7 +28,10 @@ export async function GET() {
   const soldTsExpr = "CASE WHEN w.new_or_used = 'N' THEN p.last_sold_crawl_n ELSE p.last_sold_crawl_u END";
   const stockTsExpr = "CASE WHEN w.new_or_used = 'N' THEN p.last_stock_crawl_n ELSE p.last_stock_crawl_u END";
   // Latest of sold/stock per condition — a part is "fresh" if either was crawled recently
-  const latestTsExpr = `GREATEST(${soldTsExpr}, ${stockTsExpr})`;
+  // Aeltere der beiden Seiten: ein Lot ist erst aktuell, wenn Verkaeufe UND Angebote
+  // juenger als freshDays sind (so zaehlt auch der Crawler, siehe crawl-backlog.ts).
+  // Fehlt eine Seite, zaehlt sie als uralt.
+  const latestTsExpr = `LEAST(COALESCE(${soldTsExpr}, 'epoch'::timestamp), COALESCE(${stockTsExpr}, 'epoch'::timestamp))`;
 
   const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
