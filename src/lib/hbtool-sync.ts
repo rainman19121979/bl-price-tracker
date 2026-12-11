@@ -219,7 +219,11 @@ export async function syncInventoryFromHbtool(
             ...want,
             ...(saleRate !== undefined ? { saleRate } : {}),
             prevQuantity: oldQty,
-            changedAt: qtyChanged || priceChanged ? new Date() : ex.changedAt,
+            // Nur ein Verkauf (Menge sinkt) braucht frische Marktdaten. Preis-
+            // aenderungen kommen von hb-tools Preis-Automatik (~1.000/Tag) und
+            // stammen aus dem Tracker selbst -- markiert, haben sie den Crawler
+            // mit Vorrang-Abrufen fuer frische Teile verstopft (2026-12-11).
+            changedAt: want.myQuantity < oldQty ? new Date() : ex.changedAt,
           },
         })
         changedIds.push(ex.id)

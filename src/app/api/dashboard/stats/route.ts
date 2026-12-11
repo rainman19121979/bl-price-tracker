@@ -181,7 +181,7 @@ export async function GET() {
   const freeBudget = Math.max(0, dailyLimit - externalCallsPerDay - maintenanceCallsPerDay);
   const boostLeft = Math.max(0, Math.floor(freeBudget * 0.80) - boostCallsPerDay);
   const overdueCalls = await countOverdueCalls([userId], freshDays);
-  const catchUpCallsPerDay = Math.min(boostLeft, overdueCalls);
+  const catchUpCallsPerDay = overdueCalls > 0 ? boostLeft : 0;
 
   return NextResponse.json({
     watchlistCount,

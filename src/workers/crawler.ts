@@ -116,7 +116,9 @@ async function calculateDelay(): Promise<number> {
   const boostLeft = Math.max(0, Math.floor(freeBudget * 0.80) - missstandCallsPerDay)
   if (boostLeft > 0) {
     const overdueCalls = await countOverdueCalls(userIds, freshDays)
-    catchUpCallsPerDay = Math.min(boostLeft, overdueCalls)
+    // Solange etwas ueberfaellig ist, das ganze freie Boost-Budget nutzen
+    // (vorher auf die Rueckstandsmenge pro Tag begrenzt -> Abbau ueber 24 h verteilt)
+    catchUpCallsPerDay = overdueCalls > 0 ? boostLeft : 0
   }
 
   const totalCallsPerDay = maintenanceCallsPerDay + missstandCallsPerDay + catchUpCallsPerDay
