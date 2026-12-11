@@ -199,7 +199,7 @@ function computeOne(
   stock: StockStats | undefined,
   rules: PricingRule[],
   intl?: IntlSoldStats,
-): { suggestedPrice: number | null; ruleName: string | null; trend: string; marketStockMedian: number | null; marketSoldMedian: number | null; marketStockAvg: number | null; marketSoldAvg: number | null } {
+): { suggestedPrice: number | null; ruleName: string | null; trend: string; marketStockMedian: number | null; marketSoldMedian: number | null; marketStockAvg: number | null; marketSoldAvg: number | null; marketSold90dQty: number | null; marketSold90dAvg: number | null } {
   let suggestedPrice: number | null = null
   let ruleName: string | null = null
 
@@ -225,6 +225,8 @@ function computeOne(
     marketSoldMedian: sold?.sold6m_median ?? null,
     marketStockAvg: stock?.stock_avg ?? null,
     marketSoldAvg: sold?.sold6m_avg ?? null,
+    marketSold90dQty: sold?.sold90d_qty ?? null,
+    marketSold90dAvg: sold?.sold90d_avg ?? null,
   }
 }
 
@@ -266,6 +268,8 @@ export async function recomputeLotPricing(watchlistId: number): Promise<void> {
       marketSoldMedian: r.marketSoldMedian,
       marketStockAvg: r.marketStockAvg,
       marketSoldAvg: r.marketSoldAvg,
+      marketSold90dQty: r.marketSold90dQty,
+      marketSold90dAvg: r.marketSold90dAvg,
       trend: r.trend,
       pricingComputedAt: new Date(),
     },
@@ -339,6 +343,8 @@ export async function recomputeAllLotsForPart(partId: number, newOrUsed: 'N' | '
           marketSoldMedian: r.marketSoldMedian,
           marketStockAvg: r.marketStockAvg,
           marketSoldAvg: r.marketSoldAvg,
+          marketSold90dQty: r.marketSold90dQty,
+          marketSold90dAvg: r.marketSold90dAvg,
           trend: r.trend,
           pricingComputedAt: new Date(),
         },
@@ -365,7 +371,7 @@ export async function recomputeAllLotsForUser(userId: number): Promise<{ updated
   ])
 
   // Build per-lot results, then batch-update via UNNEST
-  interface Result { id: number; suggestedPrice: number | null; ruleName: string | null; trend: string; marketStockMedian: number | null; marketSoldMedian: number | null; marketStockAvg: number | null; marketSoldAvg: number | null }
+  interface Result { id: number; suggestedPrice: number | null; ruleName: string | null; trend: string; marketStockMedian: number | null; marketSoldMedian: number | null; marketStockAvg: number | null; marketSoldAvg: number | null; marketSold90dQty: number | null; marketSold90dAvg: number | null }
   const results: Result[] = []
   for (const w of lots) {
     const row: WatchlistRow = {
@@ -391,6 +397,8 @@ export async function recomputeAllLotsForUser(userId: number): Promise<{ updated
   const msdms = results.map(r => r.marketSoldMedian)
   const msas = results.map(r => r.marketStockAvg)
   const msdas = results.map(r => r.marketSoldAvg)
+  const m90q = results.map(r => r.marketSold90dQty)
+  const m90a = results.map(r => r.marketSold90dAvg)
 
   await prisma.$executeRawUnsafe(
     `UPDATE user_watchlists w SET
@@ -401,13 +409,15 @@ export async function recomputeAllLotsForUser(userId: number): Promise<{ updated
       market_sold_median    = u.msdm,
       market_stock_avg      = u.msa,
       market_sold_avg       = u.msda,
+      market_sold_90d_qty   = u.m90q,
+      market_sold_90d_avg   = u.m90a,
       pricing_computed_at   = NOW()
     FROM (
-      SELECT * FROM unnest($1::int[], $2::decimal[], $3::text[], $4::text[], $5::decimal[], $6::decimal[], $7::decimal[], $8::decimal[])
-        AS t(id, sp, rn, tr, msm, msdm, msa, msda)
+      SELECT * FROM unnest($1::int[], $2::decimal[], $3::text[], $4::text[], $5::decimal[], $6::decimal[], $7::decimal[], $8::decimal[], $9::int[], $10::decimal[])
+        AS t(id, sp, rn, tr, msm, msdm, msa, msda, m90q, m90a)
     ) u
     WHERE w.id = u.id`,
-    ids, sps, rns, trs, msms, msdms, msas, msdas
+    ids, sps, rns, trs, msms, msdms, msas, msdas, m90q, m90a
   )
 
   return { updated: results.length }

@@ -223,6 +223,8 @@ model UserWatchlist {
   marketSoldMedian  Decimal?  @map("market_sold_median") @db.Decimal(10, 4)
   marketStockAvg    Decimal?  @map("market_stock_avg") @db.Decimal(10, 4)
   marketSoldAvg     Decimal?  @map("market_sold_avg") @db.Decimal(10, 4)
+  marketSold90dQty  Int?      @map("market_sold_90d_qty")
+  marketSold90dAvg  Decimal?  @map("market_sold_90d_avg") @db.Decimal(10, 4)
   trend             String?   @db.VarChar(10)
   pricingComputedAt DateTime? @map("pricing_computed_at")
   bulk              Int?      @default(1)
