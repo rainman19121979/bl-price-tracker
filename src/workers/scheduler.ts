@@ -5,6 +5,7 @@ import { importBsxSource } from '@/lib/bsx-orders'
 import { loadUserBsxSource } from '@/lib/bsx-source'
 import { syncBricklinkInventory } from '@/lib/inventory-sync'
 import { runHbtoolSync } from '@/lib/hbtool-sync'
+import { pruneSupersededStockSnapshots } from '@/lib/stock-retention'
 
 // User mit hb-tool-Quelle (URL + Token): Inventar + Bestellungen kommen von
 // hb-tool, BL-Auto-Sync und BSX-Import werden fuer sie uebersprungen.
@@ -119,6 +120,14 @@ async function schedulerLoop(): Promise<void> {
       // Cleanup old API call log entries (>48h)
       const cleaned = await cleanupOldLogs()
       if (cleaned > 0) console.log(`[Scheduler] Cleanup: ${cleaned} alte API-Log-Einträge entfernt`)
+
+      // Ueberholte Angebots-Schnappschuesse, einmal pro Tag
+      try {
+        const pruned = await pruneSupersededStockSnapshots()
+        if (pruned !== null) console.log(`[Scheduler] price_stock: ${pruned} ueberholte Schnappschuesse entfernt`)
+      } catch (err) {
+        console.error('[Scheduler] price_stock-Aufraeumen:', err instanceof Error ? err.message : err)
+      }
 
       // Import new BSX order files (read-only scan, dedup via UNIQUE INDEX)
       await checkBsxOrders(hbtoolUsers)
